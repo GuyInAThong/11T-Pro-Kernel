@@ -152,23 +152,68 @@ fastboot flash boot stock-boot.img
 fastboot reboot
 ```
 
-### 1. The kernel release string must match the stock one exactly
+### 0. The kernel must match the ROM you actually have
 
-The stock vendor modules live in `/vendor_dlkm/lib/modules/<kernelrelease>/`,
-and the kernel only ever looks in `/lib/modules/$(uname -r)`. This tree sets
-`CONFIG_LOCALVERSION="-perf"` and leaves `CONFIG_LOCALVERSION_AUTO` off, so
-`scripts/setlocalversion` appends a bare `+` when the tree sits on no annotated
-tag (a `--depth=1` clone has none) and `-dirty` when it has uncommitted changes
-(applying the patches makes it dirty). The release then comes out as
-`5.4.268-perf+`, that directory does not exist, **no vendor module loads at
-all**, and the phone bootloops with no display, touch or storage.
-
-`build.sh` writes an empty `.scmversion` to short-circuit that, and
-`verify_kernelrelease` fails the build if the release is not exactly
-`5.4.268-perf`. Check the release of any build with:
+Run this **first**:
 
 ```bash
-cat kernel/out/include/config/kernel.release    # must print 5.4.268-perf
+adb shell uname -r
+```
+
+| Output | Build with |
+| --- | --- |
+| `5.4.302-qgki-g344c9474cee5` | `KERNEL_REPO=https://github.com/LineageOS/android_kernel_xiaomi_sm8350`, `KERNEL_BRANCH=lineage-24.0` (DerpFest v17 / Android 17) — the default |
+| `5.4.268-perf` | `KERNEL_REPO=https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350`, `KERNEL_BRANCH=14` (DerpFest v14) |
+
+Set `EXPECTED_RELEASE` to that exact string. `build.sh` reproduces it via
+`.scmversion` and **fails the build** if the result differs.
+
+The stock vendor modules in `/vendor/lib/modules/` carry
+`vermagic=<release> SMP preempt mod_unload modversions aarch64`. The kernel
+rejects any module whose vermagic differs byte for byte, so a kernel built from
+the wrong branch bootloops the phone even though it compiles perfectly.
+
+### 0b. Flash in the right order, or the kernel gets overwritten
+
+```
+1. Clean flash the ROM, finish setup, boot once.
+2. Patch + flash APatch/Magisk on the STOCK boot image. Confirm root.
+3. THEN flash AnyKernel3-*.zip last.
+```
+
+AnyKernel3 swaps only the kernel and preserves the root ramdisk, so root
+survives step 3. Two ways to silently lose the custom kernel:
+
+- Flashing the AnyKernel3 zip **during** ROM install (before first boot) — the
+  ROM's own `boot` image wins.
+- Extracting `boot.img` from the ROM, patching it with APatch/Magisk and
+  flashing it **after** the kernel — that image contains the *stock* kernel.
+
+Verify with `adb shell uname -r` after every flash.
+
+### 1. The kernel release string must match the stock one exactly
+
+The stock vendor modules carry a `vermagic` string equal to the kernel release,
+and the kernel rejects any module whose vermagic differs. These trees leave
+`CONFIG_LOCALVERSION_AUTO` off, so `scripts/setlocalversion` appends a bare `+`
+when the tree sits on no annotated tag (a `--depth=1` clone has none) and
+`-dirty` when it has uncommitted changes (applying the patches makes it dirty).
+The release then picks up junk suffixes, **no vendor module loads at all**, and
+the phone bootloops with no display, touch or storage.
+
+This is not hypothetical — it is exactly what the first release did:
+
+```
+flashed build   5.4.268-perf-g522228bf6cdf-dirty    (both suffixes)
+stock / needed  5.4.268-perf
+```
+
+`build.sh` writes `.scmversion` with precisely the suffix needed to reproduce
+`EXPECTED_RELEASE`, and `verify_kernelrelease` fails the build on any mismatch
+or on a stray `+` / `-dirty`. Check any build with:
+
+```bash
+cat kernel/out/include/config/kernel.release   # must equal EXPECTED_RELEASE
 strings Image | grep -m1 'Linux version'
 ```
 
@@ -212,7 +257,8 @@ above.
 
 ## Credits
 
-- [DerpFest-Devices/kernel_xiaomi_sm8350](https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350) — kernel source
+- [LineageOS/android_kernel_xiaomi_sm8350](https://github.com/LineageOS/android_kernel_xiaomi_sm8350) — kernel source for DerpFest v17 (`lineage-24.0`)
+- [DerpFest-Devices/kernel_xiaomi_sm8350](https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350) — kernel source for the older DerpFest v14 (`14`)
 - [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) — Droidspaces, kernel configuration guide, kABI patches
 - [ravindu644/Android-Kernel-Tutorials](https://github.com/ravindu644/Android-Kernel-Tutorials) — the qGKI build script this repo's `build.sh` is adapted from (GPL-2.0-or-later)
 - [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) — flashable zip template used by `package.sh`

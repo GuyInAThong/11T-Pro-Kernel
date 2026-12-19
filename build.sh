@@ -18,9 +18,25 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 #  SETTINGS
 # ---------------------------------------------------------------------------
-KERNEL_REPO="${KERNEL_REPO:-https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350}"
-KERNEL_BRANCH="${KERNEL_BRANCH:-14}"
+# DerpFest v17 for vili builds its kernel from LineageOS upstream, not from
+# DerpFest-Devices/kernel_xiaomi_sm8350 (which only has a branch "14", Linux
+# 5.4.268, localversion "-perf"). A v17 device reports:
+#
+#   uname -r   5.4.302-qgki-g<sha>
+#   vermagic   5.4.302-qgki-g<sha> SMP preempt mod_unload modversions aarch64
+#
+# lineage-24.0 is SUBLEVEL=302 with CONFIG_LOCALVERSION="-qgki", and its
+# device tree carries VENDOR_SECURITY_PATCH := 2025-11-01, matching the
+# device's ro.vendor.build.security_patch. Build anything else and the
+# vermagic will not match the stock modules in /vendor/lib/modules/.
+KERNEL_REPO="${KERNEL_REPO:-https://github.com/LineageOS/android_kernel_xiaomi_sm8350}"
+KERNEL_BRANCH="${KERNEL_BRANCH:-lineage-24.0}"
 DEVICE="${DEVICE:-vili}"
+
+# The exact release string this kernel must produce, so the stock vendor
+# modules keep loading. Read it off the target device with `uname -r`.
+# Leave empty to accept whatever the tree produces (not recommended).
+EXPECTED_RELEASE="${EXPECTED_RELEASE:-}"
 
 # Which ANDROID_KABI padding slots the SYSVIPC patch should move sysvsem and
 # sysvshm into: 6_7_8 (default, what the Droidspaces guide says to try first),
@@ -132,22 +148,41 @@ apply_droidspaces(){
     # ---------------------------------------------------------------------
     # Pin the kernel release string to the stock one.
     #
-    # CONFIG_LOCALVERSION is "-perf" and CONFIG_LOCALVERSION_AUTO is not set,
-    # so scripts/setlocalversion appends a bare "+" whenever the tree is not
-    # sitting on an annotated tag, and "-dirty" when it has uncommitted
-    # changes. A --depth=1 clone has no tags, and the patches above dirty the
-    # tree, so the release would come out as "5.4.268-perf+" instead of the
-    # stock "5.4.268-perf".
+    # scripts/setlocalversion builds the release as:
+    #     <kernelversion><CONFIG_LOCALVERSION><scm_version()>
+    # and scm_version() returns the contents of .scmversion verbatim if that
+    # file exists. Otherwise, with CONFIG_LOCALVERSION_AUTO unset, it appends a
+    # bare "+" for an untagged tree and "-dirty" for a modified one. A
+    # --depth=1 clone has no tags and the patches above modify the tree, so
+    # without this the release picks up junk suffixes.
     #
-    # That one character bootloops the phone: the stock vendor modules live in
-    # /vendor_dlkm/lib/modules/5.4.268-perf/ and the kernel only ever looks in
-    # /lib/modules/$(uname -r). With a "+" suffix that directory does not
-    # exist, so no vendor module loads -- no display, no touch, no storage.
+    # Getting this wrong bootloops the phone. The stock vendor modules carry
+    #     vermagic=<release> SMP preempt mod_unload modversions aarch64
+    # and live in /vendor/lib/modules/; the kernel refuses any module whose
+    # vermagic does not match byte for byte, so a single stray character means
+    # no vendor module loads at all: no display, no touch, no storage.
     #
-    # An empty .scmversion short-circuits scm_version() and keeps the release
-    # byte-for-byte identical to stock.
-    info "Pinning the kernel release string (empty .scmversion)..."
-    : > "${KERNEL_ROOT}/.scmversion"
+    # If EXPECTED_RELEASE is set we write exactly the suffix needed to
+    # reproduce it, so the release comes out identical to the device's.
+    local kver localver suffix
+    kver="$(make -s kernelversion)"
+    localver="$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' \
+                "${KERNEL_ROOT}/arch/arm64/configs/${DEFCONFIG}" | head -1)"
+
+    if [ -n "${EXPECTED_RELEASE}" ]; then
+        case "${EXPECTED_RELEASE}" in
+            "${kver}${localver}"*) ;;
+            *) die "EXPECTED_RELEASE='${EXPECTED_RELEASE}' cannot come from this tree.
+This tree builds '${kver}${localver}...'. You are almost certainly on the
+wrong KERNEL_REPO/KERNEL_BRANCH for the ROM installed on the device." ;;
+        esac
+        suffix="${EXPECTED_RELEASE#"${kver}${localver}"}"
+        info "Pinning release to '${EXPECTED_RELEASE}' (.scmversion='${suffix}')"
+        printf '%s' "${suffix}" > "${KERNEL_ROOT}/.scmversion"
+    else
+        info "Pinning the kernel release string (empty .scmversion)..."
+        : > "${KERNEL_ROOT}/.scmversion"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -215,20 +250,32 @@ verify_config(){
 # even one character the kernel finds no modules and the phone bootloops, so
 # this is a hard gate rather than a warning.
 verify_kernelrelease(){
-    local release expected
+    local release
     release="$(cat "${OUT_DIR}/include/config/kernel.release" 2>/dev/null || true)"
     [ -n "${release}" ] || die "Could not read the built kernel release string"
 
-    expected="$(make -s ARCH=arm64 O="${OUT_DIR}" kernelversion)-perf"
-
     info "Kernel release: ${release}"
-    if [ "${release}" != "${expected}" ]; then
-        die "Kernel release is '${release}' but the stock modules need '${expected}'.
-A trailing '+' or '-dirty' means scripts/setlocalversion ran against an
-untagged or dirty tree. Flashing this bootloops the phone, because
-/vendor_dlkm/lib/modules/${expected}/ would never be found."
+
+    case "${release}" in
+        *+|*-dirty|*-dirty+)
+            die "Kernel release '${release}' carries a '+' or '-dirty' suffix.
+scripts/setlocalversion ran against an untagged or dirty tree. The stock
+vendor modules would be rejected for a vermagic mismatch and the phone would
+bootloop." ;;
+    esac
+
+    if [ -n "${EXPECTED_RELEASE}" ]; then
+        if [ "${release}" != "${EXPECTED_RELEASE}" ]; then
+            die "Kernel release is '${release}' but the device needs '${EXPECTED_RELEASE}'.
+The stock vendor modules in /vendor/lib/modules/ carry
+  vermagic=${EXPECTED_RELEASE} SMP preempt mod_unload modversions aarch64
+and the kernel rejects any module whose vermagic differs, so flashing this
+would bootloop the phone. Check KERNEL_REPO/KERNEL_BRANCH against the ROM."
+        fi
+        echo "  OK      matches the device's uname -r exactly"
+    else
+        echo "  WARN    EXPECTED_RELEASE not set; release not checked against a device"
     fi
-    echo "  OK      matches the stock module directory name"
 }
 
 # ---------------------------------------------------------------------------

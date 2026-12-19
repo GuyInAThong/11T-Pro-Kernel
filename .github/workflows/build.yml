@@ -14,10 +14,18 @@ on:
     branches: [main, master]
   workflow_dispatch:
     inputs:
-      kernel_branch:
-        description: 'DerpFest-Devices/kernel_xiaomi_sm8350 branch to build'
+      kernel_repo:
+        description: 'Kernel source repo (lineage-24.0 = DerpFest v17 / Android 17)'
         required: false
-        default: '14'
+        default: 'https://github.com/LineageOS/android_kernel_xiaomi_sm8350'
+      kernel_branch:
+        description: 'Kernel branch. lineage-24.0 for DerpFest v17; 14 only for the old DerpFest v14 ROM.'
+        required: false
+        default: 'lineage-24.0'
+      expected_release:
+        description: 'Exact `uname -r` from the device. The build FAILS unless it matches, which prevents a vermagic bootloop.'
+        required: false
+        default: '5.4.302-qgki-g344c9474cee5'
       kabi_slots:
         description: 'ANDROID_KABI padding slots for the SYSVIPC patch. Switch if the phone bootloops.'
         required: false
@@ -31,10 +39,11 @@ on:
         default: false
 
 env:
-  KERNEL_REPO: https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350
-  KERNEL_BRANCH: ${{ github.event.inputs.kernel_branch || '14' }}
+  KERNEL_REPO: ${{ github.event.inputs.kernel_repo || 'https://github.com/LineageOS/android_kernel_xiaomi_sm8350' }}
+  KERNEL_BRANCH: ${{ github.event.inputs.kernel_branch || 'lineage-24.0' }}
   DEVICE: vili
   KABI_SLOTS: ${{ github.event.inputs.kabi_slots || '6_7_8' }}
+  EXPECTED_RELEASE: ${{ github.event.inputs.expected_release || '5.4.302-qgki-g344c9474cee5' }}
 
 # The default GITHUB_TOKEN is read-only on this repo, so the release step got
 # "Resource not accessible by integration" (403). Creating a release needs write
@@ -78,15 +87,19 @@ jobs:
           KERNEL_BRANCH: ${{ env.KERNEL_BRANCH }}
           DEVICE: ${{ env.DEVICE }}
           KABI_SLOTS: ${{ env.KABI_SLOTS }}
+          EXPECTED_RELEASE: ${{ env.EXPECTED_RELEASE }}
 
       - name: Show build output
         working-directory: workspace
         run: |
           ls -la build/
-          # Must read exactly "5.4.268-perf". A trailing '+' or '-dirty' means
-          # the stock vendor modules in /vendor_dlkm/lib/modules/<release>/
-          # would not be found and the phone would bootloop.
+          # Must equal EXPECTED_RELEASE exactly. The stock vendor modules in
+          # /vendor/lib/modules/ carry vermagic=<release>, and the kernel
+          # rejects any module whose vermagic differs -- which bootloops the
+          # phone. build.sh already hard-fails on a mismatch; this is just so
+          # the value is visible in the log.
           echo "Kernel release: $(cat kernel/out/include/config/kernel.release)"
+          echo "Expected      : ${EXPECTED_RELEASE}"
 
       - name: Build the AnyKernel3 flashable zip
         working-directory: workspace
@@ -129,12 +142,30 @@ jobs:
 
             - Source: `${{ env.KERNEL_REPO }}` branch `${{ env.KERNEL_BRANCH }}`
             - Device: `${{ env.DEVICE }}` (SM8350 lahaina, qGKI, Linux 5.4)
+            - Kernel release: `${{ env.EXPECTED_RELEASE }}` (verified at build time)
+            - kABI padding slots: `${{ env.KABI_SLOTS }}`
             - Patches: kABI SYSVIPC + POSIX_MQUEUE (see `patches/`)
             - Config fragment: `configs/droidspaces.config`
 
-            Flash `AnyKernel3-*.zip` from a custom recovery, or from
-            Magisk/KernelSU/APatch → Modules → Install from storage. It patches
-            the active slot's `boot` partition and keeps an existing root patch.
+            ### This build only fits a matching ROM
+
+            Run `adb shell uname -r` first. It must print exactly
+            `${{ env.EXPECTED_RELEASE }}`. The stock vendor modules in
+            `/vendor/lib/modules/` carry `vermagic=<that string>` and the kernel
+            refuses to load any module whose vermagic differs, so flashing this
+            on a different ROM build bootloops the phone.
+
+            ### Flashing order matters
+
+            1. Clean flash the ROM and **boot it once**.
+            2. Patch and flash APatch/Magisk on the **stock** `boot`, confirm root.
+            3. **Then** flash `AnyKernel3-*.zip` last, from recovery or
+               Magisk/KernelSU/APatch → Install from storage.
+
+            AnyKernel3 replaces only the kernel and keeps the existing root
+            ramdisk, so root survives. Flashing the kernel *before* the ROM's
+            first boot, or flashing a patched stock `boot.img` afterwards,
+            overwrites it and you end up back on the stock kernel.
 
             `Image-*` is the raw kernel for anyone who prefers to repack
             `boot.img` by hand with `magiskboot`.
