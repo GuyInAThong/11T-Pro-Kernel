@@ -44,6 +44,11 @@ EXPECTED_RELEASE="${EXPECTED_RELEASE:-}"
 # uses one of the chosen slots for a field of its own.
 KABI_SLOTS="${KABI_SLOTS:-6_7_8}"
 
+# Optional debug config variant. Set to "debug-nomodversions" to disable
+# CONFIG_MODVERSIONS and allow modules to load without vermagic checks.
+# This helps isolate whether bootloops are from module rejection or from SYSVIPC.
+CONFIG_VARIANT="${CONFIG_VARIANT:-}"
+
 # Exactly the chain DerpFest's device_xiaomi_sm8350-common uses, plus vili's own
 # fragment and our Droidspaces fragment last so it wins any conflict.
 DEFCONFIG="vendor/lahaina-qgki_defconfig"
@@ -51,8 +56,14 @@ FRAGMENTS=(
     "vendor/debugfs.config"
     "vendor/xiaomi_QGKI.config"
     "vendor/vili_QGKI.config"
-    "vendor/droidspaces.config"
 )
+
+# Add the config fragment based on variant selection.
+if [ -n "${CONFIG_VARIANT}" ]; then
+    FRAGMENTS+=("vendor/droidspaces-${CONFIG_VARIANT}.config")
+else
+    FRAGMENTS+=("vendor/droidspaces.config")
+fi
 
 KERNEL_IMAGE="Image"
 export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-droidspaces}"
@@ -238,6 +249,14 @@ verify_config(){
         fi
         echo "  OK      ${opt} is off (kABI safe)"
     done
+
+    # In debug-nomodversions variant, CONFIG_MODVERSIONS should be off.
+    if [ "${CONFIG_VARIANT}" = "debug-nomodversions" ]; then
+        if grep -qE "^CONFIG_MODVERSIONS=y$" "${OUT_DIR}/.config"; then
+            die "CONFIG_MODVERSIONS is on, but debug variant should have it off."
+        fi
+        echo "  OK      CONFIG_MODVERSIONS is off (debug variant)"
+    fi
 
     [ "${#missing[@]}" = 0 ] || die "Missing required options: ${missing[*]}"
 }
