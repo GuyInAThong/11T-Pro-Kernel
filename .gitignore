@@ -1,0 +1,68 @@
+# ---------------------------------------------------------------------------
+# Kernel source (cloned at build time, never committed)
+# ---------------------------------------------------------------------------
+kernel/
+kernel_xiaomi_sm8350/
+AnyKernel3/
+
+# ---------------------------------------------------------------------------
+# Toolchains (downloaded at build time, hundreds of MB)
+# ---------------------------------------------------------------------------
+toolchains/
+snapdragon-llvm-*/
+arm-gnu-*/
+clang-*/
+*.tar.gz
+*.tar.xz
+*.tar.bz2
+*.tgz
+
+# ---------------------------------------------------------------------------
+# Build output
+# ---------------------------------------------------------------------------
+out/
+build/
+release/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+.tmp_versions/
+Module.symvers
+modules.order
+vmlinux
+System.map
+.config
+.config.old
+*.config.bak
+
+# Kernel images and flashable packages
+Image
+Image.gz
+Image.gz-dtb
+Image.lz4
+*.img
+*.dtb
+*.dtbo
+*.zip
+!AnyKernel3*.zip.keep
+
+# magiskboot / boot image repacking scratch
+magiskboot
+*.lz4
+ramdisk.cpio*
+kernel_dtb
+header
+new-boot.img
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

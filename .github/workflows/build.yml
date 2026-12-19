@@ -1,0 +1,112 @@
+name: Build Droidspaces kernel for vili (Xiaomi 11T Pro)
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'patches/**'
+      - 'configs/**'
+      - 'build.sh'
+      - '.github/workflows/build.yml'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: 'DerpFest-Devices/kernel_xiaomi_sm8350 branch to build'
+        required: false
+        default: '14'
+      release:
+        description: 'Create a GitHub Release with the artifacts'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  KERNEL_REPO: https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350
+  KERNEL_BRANCH: ${{ github.event.inputs.kernel_branch || '14' }}
+  DEVICE: vili
+
+jobs:
+  build:
+    name: Build kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+        with:
+          path: workspace
+
+      - name: Free up disk space on the runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+                      /usr/local/graalvm "$AGENT_TOOLSDIRECTORY" || true
+          df -h
+
+      - name: Cache toolchains
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchains
+          key: toolchains-snapdragon-llvm-10.0.9-arm-gnu-14.2
+          restore-keys: toolchains-
+
+      - name: Run build.sh
+        working-directory: workspace
+        run: |
+          chmod +x build.sh
+          ./build.sh
+        env:
+          KERNEL_REPO: ${{ env.KERNEL_REPO }}
+          KERNEL_BRANCH: ${{ env.KERNEL_BRANCH }}
+          DEVICE: ${{ env.DEVICE }}
+
+      - name: Show build output
+        working-directory: workspace
+        run: ls -la build/
+
+      - name: Package artifacts
+        working-directory: workspace
+        run: |
+          SHORT_SHA=$(git -C kernel rev-parse --short HEAD)
+          STAMP=$(date -u +%Y%m%d-%H%M)
+          NAME="droidspaces-kernel-${DEVICE}-${STAMP}-${SHORT_SHA}"
+          echo "ARTIFACT_NAME=${NAME}" >> "$GITHUB_ENV"
+          mkdir -p release
+          cp build/Image "release/Image-${NAME}"
+          cp build/kernel-config.txt "release/${NAME}.config"
+          [ -f build/dtb ] && cp build/dtb "release/dtb-${NAME}" || true
+          cd release
+          zip -9 "${NAME}.zip" *
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: workspace/release/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ env.ARTIFACT_NAME }}
+          name: ${{ env.ARTIFACT_NAME }}
+          body: |
+            Droidspaces-enabled kernel for Xiaomi 11T Pro (vili).
+
+            - Source: `${{ env.KERNEL_REPO }}` branch `${{ env.KERNEL_BRANCH }}`
+            - Device: `${{ env.DEVICE }}` (SM8350 lahaina, qGKI, Linux 5.4)
+            - Patches: kABI SYSVIPC + POSIX_MQUEUE (see `patches/`)
+            - Config fragment: `configs/droidspaces.config`
+
+            Flash by repacking the stock boot.img from your DerpFest build:
+            `magiskboot unpack boot.img`, replace `kernel` with the `Image`
+            file in this release, then `magiskboot repack boot.img` and flash
+            `new-boot.img` via fastboot.
+          files: workspace/release/*
+          draft: false
+          prerelease: false

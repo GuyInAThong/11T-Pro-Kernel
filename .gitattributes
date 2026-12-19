@@ -1,0 +1,22 @@
+# Everything in this repo is consumed by Linux tooling (bash, patch, kbuild).
+# Force LF so a Windows checkout can never introduce CRs that break
+# `patch` ("malformed patch") or bash ("bad interpreter: \r").
+* text=auto eol=lf
+
+*.sh      text eol=lf
+*.patch   text eol=lf
+*.config  text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.md      text eol=lf
+.gitignore text eol=lf
+
+# Binary build outputs, never normalize
+*.img     binary
+*.zip     binary
+*.gz      binary
+*.xz      binary
+*.lz4     binary
+*.dtb     binary
+*.dtbo    binary
+Image     binary
