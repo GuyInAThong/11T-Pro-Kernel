@@ -53,19 +53,28 @@ and would bootloop the device:
 2. Go to **Actions → Build Droidspaces kernel for vili → Run workflow**.
 3. Wait ~20–40 min.
 4. Grab the artifact (`droidspaces-kernel-vili-*`). It contains:
-   - `AnyKernel3-*.zip` — **the flashable zip**
+   - `boot-*.img` — **stock boot.img with our kernel swapped in.** Use this if
+     you root with APatch, or if you want no root at all.
+   - `AnyKernel3-*.zip` — **the flashable zip.** Use this with Magisk/KernelSU.
    - `Image-*` — the raw kernel image
    - `*.config` — the exact kernel config used
    - `dtb-*` — the vili device-tree blob (only if present)
 
+See [section 0b](#0b-flash-in-the-right-order-or-the-kernel-gets-overwritten)
+for which one you want — picking the wrong one silently leaves you on the
+stock kernel.
+
 Workflow also runs on every push that touches `patches/`, `configs/`,
-`anykernel/`, `build.sh` or `package.sh`.
+`anykernel/`, `build.sh`, `package.sh` or `repack.sh`.
 
 ### Force a specific kernel branch
 
-Workflow dispatch has a `kernel_branch` input. Default is `14` (Android 14 =
-what DerpFest `vili` ships on). Change it if you need a newer branch after
-DerpFest bumps.
+Workflow dispatch has a `kernel_branch` input, defaulting to `lineage-24.0`
+(DerpFest v17 / Android 17). Use `14` only for the much older DerpFest v14.
+There is also `expected_release`, which hard-fails the build unless the
+compiled kernel reports exactly that `uname -r`, and `stock_boot_url`, the
+stock `boot.img` that `boot-*.img` is built from — it must come from the same
+ROM build, and the build aborts if its kernel release disagrees.
 
 ---
 
@@ -97,32 +106,63 @@ The DerpFest build for vili is A/B with a `boot` partition that includes the
 dtb (`BOARD_INCLUDE_DTB_IN_BOOTIMG := true`). The kernel is replaced inside the
 existing `boot` partition, never by flashing `Image` directly.
 
-### Option A — AnyKernel3 zip (recommended)
+### Option A — `boot-*.img` (APatch users, and anyone not rooting)
+
+APatch's KernelPatch rewrites the kernel binary, so it has to be applied on
+top of our kernel rather than before it.
+
+1. Copy `boot-droidspaces-kernel-vili-*.img` to the phone.
+2. **APatch → Install → "Select a boot image to patch"** → pick that `.img`.
+   (The picker only lists `.img` files, which is why the AnyKernel3 zip never
+   shows up there.)
+3. Let APatch flash the result, or `fastboot flash boot <APatch's output>`.
+4. Reboot.
+
+Without root, flash it directly: `fastboot flash boot boot-*.img`. The image
+itself is not rooted.
+
+### Option B — AnyKernel3 zip (Magisk / KernelSU users)
 
 1. Copy `AnyKernel3-droidspaces-kernel-vili-*.zip` to the phone.
 2. Flash it one of these ways:
    - custom recovery (TWRP / OrangeFox) → **Install**, or
-   - **Magisk / KernelSU / APatch → Modules → Install from storage**.
+   - **Magisk / KernelSU → Modules → Install from storage**.
 3. Reboot.
 
 AnyKernel3 unpacks the current slot's `boot` partition, swaps the kernel (and
 the `dtb`, if the zip carries one), and re-applies an existing Magisk/KernelSU
-patch, so root survives. The zip refuses to install on anything whose
+ramdisk patch, so root survives. The zip refuses to install on anything whose
 `ro.product.device` is not `vili` / `2107113SG` (`do.devicecheck=1`).
 
-### Option B — repack boot.img by hand
+Do not use this route with APatch — see
+[section 0b](#0b-flash-in-the-right-order-or-the-kernel-gets-overwritten).
 
-`./repack.sh [stock-boot.img]` does this on Linux and writes
-`build/boot-droidspaces.img`. Manually:
+### Option C — repack boot.img by hand
+
+CI already does this and ships the result as `boot-*.img`, so you only need
+this if you are building locally or want a different stock base.
+`./repack.sh [stock-boot.img]` does it on Linux and writes
+`build/boot-droidspaces.img`. With no argument it downloads the stock
+`boot.img` DerpFest publishes in its `recovery/` folder next to the ROM zip.
+Set `EXPECTED_RELEASE` and it will refuse a stock image from a different ROM
+build, refuse one that is already APatch-patched, and verify our kernel really
+landed in the output.
+
+Manually:
 
 1. Pull the stock boot.img from the slot you'll flash to:
 
    ```bash
    adb reboot bootloader
    fastboot getvar current-slot          # e.g. "a"
-   # From the DerpFest OTA zip, extract payload.bin, then:
+   # Or download DerpFest's published one:
+   # https://sourceforge.net/projects/derpfest/files/vili/recovery/boot.img
+   # Or from the OTA zip's payload.bin:
    # https://github.com/vm03/payload_dumper  →  boot.img
    ```
+
+   Use a *clean* stock image. A boot pulled off a rooted phone already has
+   APatch's KernelPatch in it, and stacking our kernel on that breaks root.
 
 2. Get `magiskboot` from the latest Magisk APK
    (`lib/arm64-v8a/libmagiskboot.so` → rename to `magiskboot`), and on a Linux
@@ -175,21 +215,47 @@ the wrong branch bootloops the phone even though it compiles perfectly.
 
 ### 0b. Flash in the right order, or the kernel gets overwritten
 
+**The correct order depends on which root solution you use**, because APatch
+works differently from Magisk and KernelSU.
+
+**APatch** — its KernelPatch component modifies the *kernel binary itself*, not
+just the ramdisk. So APatch must be applied **on top of** our kernel:
+
 ```
 1. Clean flash the ROM, finish setup, boot once.
-2. Patch + flash APatch/Magisk on the STOCK boot image. Confirm root.
+2. Download boot-*.img from the release.
+3. APatch > Install > "Select a boot image to patch" > pick boot-*.img
+4. Let APatch flash the result (or fastboot flash boot <its output>).
+```
+
+Do **not** flash the AnyKernel3 zip in this flow. Flashing it over an APatched
+boot replaces the patched kernel and root is gone; patching a stock `boot.img`
+after the zip puts the stock kernel back. Note APatch's file picker only
+accepts `.img` — it will never list a `.zip`.
+
+**Magisk / KernelSU** — these patch only the ramdisk, so the kernel goes last:
+
+```
+1. Clean flash the ROM, finish setup, boot once.
+2. Patch + flash Magisk/KernelSU on the STOCK boot image. Confirm root.
 3. THEN flash AnyKernel3-*.zip last.
 ```
 
-AnyKernel3 swaps only the kernel and preserves the root ramdisk, so root
-survives step 3. Two ways to silently lose the custom kernel:
+Other ways to silently lose the custom kernel:
 
 - Flashing the AnyKernel3 zip **during** ROM install (before first boot) — the
   ROM's own `boot` image wins.
-- Extracting `boot.img` from the ROM, patching it with APatch/Magisk and
-  flashing it **after** the kernel — that image contains the *stock* kernel.
+- Taking an OTA — it rewrites `boot`.
 
-Verify with `adb shell uname -r` after every flash.
+**Verifying.** `uname -r` is *not* sufficient: this kernel deliberately reports
+the same release string as stock, so it reads identically either way. Check the
+build banner instead:
+
+```bash
+adb shell cat /proc/version          # ours says droidspaces@github-actions
+                                     # stock says build-user@build-host
+adb shell "su -c 'zcat /proc/config.gz | grep SYSVIPC'"
+```
 
 ### 1. The kernel release string must match the stock one exactly
 

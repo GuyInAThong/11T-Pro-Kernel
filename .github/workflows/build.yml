@@ -9,6 +9,7 @@ on:
       - 'anykernel/**'
       - 'build.sh'
       - 'package.sh'
+      - 'repack.sh'
       - '.github/workflows/build.yml'
   pull_request:
     branches: [main, master]
@@ -32,6 +33,10 @@ on:
         type: choice
         options: ['6_7_8', '3_4_5', '1_2_3']
         default: '6_7_8'
+      stock_boot_url:
+        description: 'Stock boot.img for the ROM build. Must match expected_release. Used to produce boot-droidspaces.img for APatch.'
+        required: false
+        default: 'https://sourceforge.net/projects/derpfest/files/vili/recovery/boot.img/download'
       release:
         description: 'Create a GitHub Release with the artifacts'
         required: false
@@ -44,6 +49,7 @@ env:
   DEVICE: vili
   KABI_SLOTS: ${{ github.event.inputs.kabi_slots || '6_7_8' }}
   EXPECTED_RELEASE: ${{ github.event.inputs.expected_release || '5.4.302-qgki-g344c9474cee5' }}
+  STOCK_BOOT_URL: ${{ github.event.inputs.stock_boot_url || 'https://sourceforge.net/projects/derpfest/files/vili/recovery/boot.img/download' }}
 
 # The default GITHUB_TOKEN is read-only on this repo, so the release step got
 # "Resource not accessible by integration" (403). Creating a release needs write
@@ -109,6 +115,15 @@ jobs:
         env:
           DEVICE: ${{ env.DEVICE }}
 
+      - name: Repack the stock boot.img with our kernel
+        working-directory: workspace
+        run: |
+          chmod +x repack.sh
+          ./repack.sh
+        env:
+          STOCK_BOOT_URL: ${{ env.STOCK_BOOT_URL }}
+          EXPECTED_RELEASE: ${{ env.EXPECTED_RELEASE }}
+
       - name: Package artifacts
         working-directory: workspace
         run: |
@@ -122,6 +137,10 @@ jobs:
           [ -f build/dtb ] && cp build/dtb "release/dtb-${NAME}" || true
           # The AnyKernel3 zip is the thing users actually flash.
           cp build/Droidspaces-Kernel-"${DEVICE}"-*.zip "release/AnyKernel3-${NAME}.zip"
+          # The ready-to-patch boot image for APatch users. APatch's file picker
+          # only accepts a .img, and KernelPatch rewrites the kernel itself, so
+          # APatch has to be applied on top of this rather than before it.
+          cp build/boot-droidspaces.img "release/boot-${NAME}.img"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -155,20 +174,39 @@ jobs:
             refuses to load any module whose vermagic differs, so flashing this
             on a different ROM build bootloops the phone.
 
-            ### Flashing order matters
+            ### Which file do I flash?
 
-            1. Clean flash the ROM and **boot it once**.
-            2. Patch and flash APatch/Magisk on the **stock** `boot`, confirm root.
-            3. **Then** flash `AnyKernel3-*.zip` last, from recovery or
-               Magisk/KernelSU/APatch → Install from storage.
+            **APatch users → `boot-*.img`.** APatch's KernelPatch rewrites the
+            kernel binary itself, so it must be applied **on top of** this
+            image. Flashing the AnyKernel3 zip over an APatched boot replaces
+            the patched kernel and you lose root; patching a stock `boot.img`
+            after the zip puts the stock kernel back. Either way you end up
+            without this kernel.
 
-            AnyKernel3 replaces only the kernel and keeps the existing root
-            ramdisk, so root survives. Flashing the kernel *before* the ROM's
-            first boot, or flashing a patched stock `boot.img` afterwards,
-            overwrites it and you end up back on the stock kernel.
+            1. Download `boot-*.img` to the phone.
+            2. APatch → Install → **Select a boot image to patch** → pick it.
+               (The picker only accepts `.img`; it will not list a `.zip`.)
+            3. Let APatch flash the result, or
+               `fastboot flash boot <APatch output>`.
+            4. Reboot and check `adb shell uname -r`.
 
-            `Image-*` is the raw kernel for anyone who prefers to repack
-            `boot.img` by hand with `magiskboot`.
+            **Magisk / KernelSU users → `AnyKernel3-*.zip`.** Those patch only
+            the ramdisk, so flashing the zip last keeps root intact.
+
+            **No root → `boot-*.img`** via
+            `fastboot flash boot boot-*.img`. This image is not rooted by itself.
+
+            `Image-*` is the raw kernel for repacking by hand with `magiskboot`.
+
+            ### Verifying it actually took
+
+            `uname -r` alone is not enough — it is identical on the stock
+            kernel. Check the build banner:
+
+            ```
+            adb shell cat /proc/version     # must say droidspaces@github-actions
+            adb shell "su -c 'zcat /proc/config.gz | grep SYSVIPC'"
+            ```
           files: workspace/release/*
           draft: false
           prerelease: false
