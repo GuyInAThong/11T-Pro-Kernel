@@ -18,6 +18,12 @@ on:
         description: 'DerpFest-Devices/kernel_xiaomi_sm8350 branch to build'
         required: false
         default: '14'
+      kabi_slots:
+        description: 'ANDROID_KABI padding slots for the SYSVIPC patch. Switch if the phone bootloops.'
+        required: false
+        type: choice
+        options: ['6_7_8', '3_4_5', '1_2_3']
+        default: '6_7_8'
       release:
         description: 'Create a GitHub Release with the artifacts'
         required: false
@@ -28,6 +34,7 @@ env:
   KERNEL_REPO: https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350
   KERNEL_BRANCH: ${{ github.event.inputs.kernel_branch || '14' }}
   DEVICE: vili
+  KABI_SLOTS: ${{ github.event.inputs.kabi_slots || '6_7_8' }}
 
 # The default GITHUB_TOKEN is read-only on this repo, so the release step got
 # "Resource not accessible by integration" (403). Creating a release needs write
@@ -70,10 +77,16 @@ jobs:
           KERNEL_REPO: ${{ env.KERNEL_REPO }}
           KERNEL_BRANCH: ${{ env.KERNEL_BRANCH }}
           DEVICE: ${{ env.DEVICE }}
+          KABI_SLOTS: ${{ env.KABI_SLOTS }}
 
       - name: Show build output
         working-directory: workspace
-        run: ls -la build/
+        run: |
+          ls -la build/
+          # Must read exactly "5.4.268-perf". A trailing '+' or '-dirty' means
+          # the stock vendor modules in /vendor_dlkm/lib/modules/<release>/
+          # would not be found and the phone would bootloop.
+          echo "Kernel release: $(cat kernel/out/include/config/kernel.release)"
 
       - name: Build the AnyKernel3 flashable zip
         working-directory: workspace
@@ -88,7 +101,7 @@ jobs:
         run: |
           SHORT_SHA=$(git -C kernel rev-parse --short HEAD)
           STAMP=$(date -u +%Y%m%d-%H%M)
-          NAME="droidspaces-kernel-${DEVICE}-${STAMP}-${SHORT_SHA}"
+          NAME="droidspaces-kernel-${DEVICE}-kabi${KABI_SLOTS}-${STAMP}-${SHORT_SHA}"
           echo "ARTIFACT_NAME=${NAME}" >> "$GITHUB_ENV"
           mkdir -p release
           cp build/Image "release/Image-${NAME}"

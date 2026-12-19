@@ -22,6 +22,12 @@ KERNEL_REPO="${KERNEL_REPO:-https://github.com/DerpFest-Devices/kernel_xiaomi_sm
 KERNEL_BRANCH="${KERNEL_BRANCH:-14}"
 DEVICE="${DEVICE:-vili}"
 
+# Which ANDROID_KABI padding slots the SYSVIPC patch should move sysvsem and
+# sysvshm into: 6_7_8 (default, what the Droidspaces guide says to try first),
+# 3_4_5 or 1_2_3. Switch if the phone bootloops: that means the vendor already
+# uses one of the chosen slots for a field of its own.
+KABI_SLOTS="${KABI_SLOTS:-6_7_8}"
+
 # Exactly the chain DerpFest's device_xiaomi_sm8350-common uses, plus vili's own
 # fragment and our Droidspaces fragment last so it wins any conflict.
 DEFCONFIG="vendor/lahaina-qgki_defconfig"
@@ -91,8 +97,20 @@ clone_kernel(){
 apply_droidspaces(){
     cd "${KERNEL_ROOT}"
 
+    # Pick the SYSVIPC patch for the requested padding slots. The default
+    # 6/7/8 patch lives in patches/; the alternatives live in patches/variants/.
+    local sysvipc_patch
+    if [ "${KABI_SLOTS}" = "6_7_8" ]; then
+        sysvipc_patch="${REPO_ROOT}/patches/001-sysvipc-kabi.patch"
+    else
+        sysvipc_patch="${REPO_ROOT}/patches/variants/001-sysvipc-kabi-${KABI_SLOTS}.patch"
+        [ -f "${sysvipc_patch}" ] \
+            || die "No SYSVIPC patch for KABI_SLOTS=${KABI_SLOTS} (expected ${sysvipc_patch})"
+    fi
+    info "SYSVIPC padding slots: ${KABI_SLOTS}"
+
     local p
-    for p in "${REPO_ROOT}"/patches/*.patch; do
+    for p in "${sysvipc_patch}" "${REPO_ROOT}"/patches/002-*.patch; do
         [ -e "$p" ] || continue
         if patch -p1 -R --dry-run --silent < "$p" >/dev/null 2>&1; then
             info "Already applied, skipping: $(basename "$p")"
@@ -110,6 +128,26 @@ apply_droidspaces(){
     # the later value anyway, but strip it so the warning isn't mistaken for an error.
     sed -i '/^# CONFIG_PID_NS is not set$/d' \
         "${KERNEL_ROOT}/arch/arm64/configs/${DEFCONFIG}"
+
+    # ---------------------------------------------------------------------
+    # Pin the kernel release string to the stock one.
+    #
+    # CONFIG_LOCALVERSION is "-perf" and CONFIG_LOCALVERSION_AUTO is not set,
+    # so scripts/setlocalversion appends a bare "+" whenever the tree is not
+    # sitting on an annotated tag, and "-dirty" when it has uncommitted
+    # changes. A --depth=1 clone has no tags, and the patches above dirty the
+    # tree, so the release would come out as "5.4.268-perf+" instead of the
+    # stock "5.4.268-perf".
+    #
+    # That one character bootloops the phone: the stock vendor modules live in
+    # /vendor_dlkm/lib/modules/5.4.268-perf/ and the kernel only ever looks in
+    # /lib/modules/$(uname -r). With a "+" suffix that directory does not
+    # exist, so no vendor module loads -- no display, no touch, no storage.
+    #
+    # An empty .scmversion short-circuits scm_version() and keeps the release
+    # byte-for-byte identical to stock.
+    info "Pinning the kernel release string (empty .scmversion)..."
+    : > "${KERNEL_ROOT}/.scmversion"
 }
 
 # ---------------------------------------------------------------------------
@@ -170,6 +208,30 @@ verify_config(){
 }
 
 # ---------------------------------------------------------------------------
+#  05b. The kernel release string must match the stock one exactly
+# ---------------------------------------------------------------------------
+# The stock vendor modules are installed under
+# /vendor_dlkm/lib/modules/<kernelrelease>/. If our release string differs by
+# even one character the kernel finds no modules and the phone bootloops, so
+# this is a hard gate rather than a warning.
+verify_kernelrelease(){
+    local release expected
+    release="$(cat "${OUT_DIR}/include/config/kernel.release" 2>/dev/null || true)"
+    [ -n "${release}" ] || die "Could not read the built kernel release string"
+
+    expected="$(make -s ARCH=arm64 O="${OUT_DIR}" kernelversion)-perf"
+
+    info "Kernel release: ${release}"
+    if [ "${release}" != "${expected}" ]; then
+        die "Kernel release is '${release}' but the stock modules need '${expected}'.
+A trailing '+' or '-dirty' means scripts/setlocalversion ran against an
+untagged or dirty tree. Flashing this bootloops the phone, because
+/vendor_dlkm/lib/modules/${expected}/ would never be found."
+    fi
+    echo "  OK      matches the stock module directory name"
+}
+
+# ---------------------------------------------------------------------------
 #  06. Build
 # ---------------------------------------------------------------------------
 build_kernel(){
@@ -196,6 +258,8 @@ build_kernel(){
     verify_config
 
     make "${MAKE_ARGS[@]}" "${KERNEL_IMAGE}" dtbs || die "Build failed"
+
+    verify_kernelrelease
 
     mkdir -p "${REPO_ROOT}/build"
     cp "${OUT_DIR}/arch/arm64/boot/${KERNEL_IMAGE}" "${REPO_ROOT}/build/"

@@ -13,7 +13,8 @@ Build runs in GitHub Actions on every push. No local Linux PC required.
 
 | Path | What it is |
 | --- | --- |
-| `patches/001-sysvipc-kabi.patch` | Moves `sysv_sem` / `sysv_shm` into the Android KABI padding slots so `CONFIG_SYSVIPC` / `CONFIG_IPC_NS` can be enabled without changing the exported ABI (stock vendor modules keep loading). |
+| `patches/001-sysvipc-kabi.patch` | Moves `sysv_sem` / `sysv_shm` into Android KABI padding slots **6/7/8** so `CONFIG_SYSVIPC` / `CONFIG_IPC_NS` can be enabled without changing the exported ABI (stock vendor modules keep loading). |
+| `patches/variants/001-sysvipc-kabi-{1_2_3,3_4_5}.patch` | The same patch using different padding slots. Select with `KABI_SLOTS=`; see [Bootloop](#bootloop-after-flashing). |
 | `patches/002-posix-mqueue.patch` | Same trick for `user_struct.mq_bytes` on 5.10-or-lower GKI kernels. |
 | `configs/droidspaces.config` | The config fragment: SYSVIPC, POSIX_MQUEUE, IPC_NS, PID_NS, DEVTMPFS, USER_NS, NAT netfilter bits, OverlayFS, etc. |
 | `build.sh` | Single script that clones the kernel, applies the patches, merges the fragments, downloads the Snapdragon LLVM 10.0.9 + ARM GNU 14.2 toolchains, and builds `Image`. |
@@ -139,6 +140,66 @@ patch, so root survives. The zip refuses to install on anything whose
    fastboot flash boot new-boot.img
    fastboot reboot
    ```
+
+---
+
+## Bootloop after flashing
+
+Restore the stock boot image first, then work through the causes below:
+
+```bash
+fastboot flash boot stock-boot.img
+fastboot reboot
+```
+
+### 1. The kernel release string must match the stock one exactly
+
+The stock vendor modules live in `/vendor_dlkm/lib/modules/<kernelrelease>/`,
+and the kernel only ever looks in `/lib/modules/$(uname -r)`. This tree sets
+`CONFIG_LOCALVERSION="-perf"` and leaves `CONFIG_LOCALVERSION_AUTO` off, so
+`scripts/setlocalversion` appends a bare `+` when the tree sits on no annotated
+tag (a `--depth=1` clone has none) and `-dirty` when it has uncommitted changes
+(applying the patches makes it dirty). The release then comes out as
+`5.4.268-perf+`, that directory does not exist, **no vendor module loads at
+all**, and the phone bootloops with no display, touch or storage.
+
+`build.sh` writes an empty `.scmversion` to short-circuit that, and
+`verify_kernelrelease` fails the build if the release is not exactly
+`5.4.268-perf`. Check the release of any build with:
+
+```bash
+cat kernel/out/include/config/kernel.release    # must print 5.4.268-perf
+strings Image | grep -m1 'Linux version'
+```
+
+### 2. The padding slots may already be taken
+
+The SYSVIPC patch parks `sysv_sem` / `sysv_shm` in three of `task_struct`'s
+eight `ANDROID_KABI_RESERVE` slots. If this vendor already used one of them for
+a field of its own, the ABI moves anyway and the vendor modules refuse to load.
+Re-run the workflow with a different set — the **kabi_slots** input, or locally:
+
+```bash
+KABI_SLOTS=3_4_5 ./build.sh && ./package.sh
+KABI_SLOTS=1_2_3 ./build.sh && ./package.sh
+```
+
+The artifact and release names carry the slots used (`kabi6_7_8`), so builds
+are easy to tell apart.
+
+### 3. Capture the reason
+
+A bootlooping device usually still gives up its last kernel log:
+
+```bash
+fastboot oem dmesg                       # some bootloaders only
+adb shell dmesg | grep -iE 'module|symbol|version magic'
+```
+
+`version magic ... should be ...` or `disagrees about version of symbol` in
+that output means the release string or the kABI moved.
+
+---
 
 ### After either option
 
