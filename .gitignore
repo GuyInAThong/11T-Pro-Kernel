@@ -3,7 +3,14 @@
 # ---------------------------------------------------------------------------
 kernel/
 kernel_xiaomi_sm8350/
+
+# ---------------------------------------------------------------------------
+# AnyKernel3 (cloned/assembled at package time; our anykernel.sh lives in
+# anykernel/ and is committed)
+# ---------------------------------------------------------------------------
 AnyKernel3/
+.ak3-src/
+repack/
 
 # ---------------------------------------------------------------------------
 # Toolchains (downloaded at build time, hundreds of MB)

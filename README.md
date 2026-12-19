@@ -17,7 +17,11 @@ Build runs in GitHub Actions on every push. No local Linux PC required.
 | `patches/002-posix-mqueue.patch` | Same trick for `user_struct.mq_bytes` on 5.10-or-lower GKI kernels. |
 | `configs/droidspaces.config` | The config fragment: SYSVIPC, POSIX_MQUEUE, IPC_NS, PID_NS, DEVTMPFS, USER_NS, NAT netfilter bits, OverlayFS, etc. |
 | `build.sh` | Single script that clones the kernel, applies the patches, merges the fragments, downloads the Snapdragon LLVM 10.0.9 + ARM GNU 14.2 toolchains, and builds `Image`. |
-| `.github/workflows/build.yml` | CI that runs `build.sh` on `ubuntu-22.04` and uploads `Image` + `.config` + device dtb. |
+| `anykernel/anykernel.sh` | The [AnyKernel3](https://github.com/osm0sis/AnyKernel3) install script for `vili`: `BLOCK=boot`, `IS_SLOT_DEVICE=1`, device check against `vili` / `2107113SG`, no ramdisk edits. |
+| `anykernel/banner` | Text shown in recovery while the zip flashes. |
+| `package.sh` | Clones AnyKernel3, drops in our `anykernel.sh` + `Image` (+ `dtb`), and zips a flashable `Droidspaces-Kernel-vili-*.zip`. |
+| `repack.sh` | Alternative to `package.sh`: swaps the kernel inside a stock `boot.img` with `magiskboot` and writes `build/boot-droidspaces.img` for fastboot. |
+| `.github/workflows/build.yml` | CI that runs `build.sh` + `package.sh` on `ubuntu-22.04` and uploads the AnyKernel3 zip + `Image` + `.config` + device dtb. |
 
 ---
 
@@ -47,13 +51,14 @@ and would bootloop the device:
 1. Push this repo to GitHub (you already have: `GuyInAThong/11T-Pro-Kernel`).
 2. Go to **Actions → Build Droidspaces kernel for vili → Run workflow**.
 3. Wait ~20–40 min.
-4. Grab the artifact (`droidspaces-kernel-vili-*.zip`). It contains:
+4. Grab the artifact (`droidspaces-kernel-vili-*`). It contains:
+   - `AnyKernel3-*.zip` — **the flashable zip**
    - `Image-*` — the raw kernel image
    - `*.config` — the exact kernel config used
    - `dtb-*` — the vili device-tree blob (only if present)
 
-Workflow also runs on every push that touches `patches/`, `configs/` or
-`build.sh`.
+Workflow also runs on every push that touches `patches/`, `configs/`,
+`anykernel/`, `build.sh` or `package.sh`.
 
 ### Force a specific kernel branch
 
@@ -70,12 +75,14 @@ On any x86_64 Ubuntu 22.04 (or Debian):
 ```bash
 git clone https://github.com/GuyInAThong/11T-Pro-Kernel.git
 cd 11T-Pro-Kernel
-chmod +x build.sh
+chmod +x build.sh package.sh
 ./build.sh
+./package.sh
 ```
 
-The script installs its own deps, downloads toolchains into `~/toolchains/`
-(cached between runs) and leaves the result in `build/Image`.
+`build.sh` installs its own deps, downloads toolchains into `~/toolchains/`
+(cached between runs) and leaves the result in `build/Image`. `package.sh` then
+wraps it into `build/Droidspaces-Kernel-vili-<stamp>.zip`.
 
 ---
 
@@ -86,8 +93,26 @@ The script installs its own deps, downloads toolchains into `~/toolchains/`
 > it.
 
 The DerpFest build for vili is A/B with a `boot` partition that includes the
-dtb (`BOARD_INCLUDE_DTB_IN_BOOTIMG := true`). The kernel is replaced by
-repacking the stock DerpFest `boot.img`, not by flashing `Image` directly.
+dtb (`BOARD_INCLUDE_DTB_IN_BOOTIMG := true`). The kernel is replaced inside the
+existing `boot` partition, never by flashing `Image` directly.
+
+### Option A — AnyKernel3 zip (recommended)
+
+1. Copy `AnyKernel3-droidspaces-kernel-vili-*.zip` to the phone.
+2. Flash it one of these ways:
+   - custom recovery (TWRP / OrangeFox) → **Install**, or
+   - **Magisk / KernelSU / APatch → Modules → Install from storage**.
+3. Reboot.
+
+AnyKernel3 unpacks the current slot's `boot` partition, swaps the kernel (and
+the `dtb`, if the zip carries one), and re-applies an existing Magisk/KernelSU
+patch, so root survives. The zip refuses to install on anything whose
+`ro.product.device` is not `vili` / `2107113SG` (`do.devicecheck=1`).
+
+### Option B — repack boot.img by hand
+
+`./repack.sh [stock-boot.img]` does this on Linux and writes
+`build/boot-droidspaces.img`. Manually:
 
 1. Pull the stock boot.img from the slot you'll flash to:
 
@@ -115,8 +140,12 @@ repacking the stock DerpFest `boot.img`, not by flashing `Image` directly.
    fastboot reboot
    ```
 
-4. Open the Droidspaces app → **Settings → Requirements → Check Requirements**.
-   Everything under `[MUST HAVE]` and `[RECOMMENDED]` should pass.
+### After either option
+
+Open the Droidspaces app → **Settings → Requirements → Check Requirements**.
+Everything under `[MUST HAVE]` and `[RECOMMENDED]` should pass, except
+`--cpus` / `--pids-limit`, which need the two kABI-breaking options listed
+above.
 
 ---
 
@@ -125,6 +154,7 @@ repacking the stock DerpFest `boot.img`, not by flashing `Image` directly.
 - [DerpFest-Devices/kernel_xiaomi_sm8350](https://github.com/DerpFest-Devices/kernel_xiaomi_sm8350) — kernel source
 - [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) — Droidspaces, kernel configuration guide, kABI patches
 - [ravindu644/Android-Kernel-Tutorials](https://github.com/ravindu644/Android-Kernel-Tutorials) — the qGKI build script this repo's `build.sh` is adapted from (GPL-2.0-or-later)
+- [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) — flashable zip template used by `package.sh`
 
 ---
 

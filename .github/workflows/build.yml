@@ -6,7 +6,9 @@ on:
     paths:
       - 'patches/**'
       - 'configs/**'
+      - 'anykernel/**'
       - 'build.sh'
+      - 'package.sh'
       - '.github/workflows/build.yml'
   pull_request:
     branches: [main, master]
@@ -67,6 +69,14 @@ jobs:
         working-directory: workspace
         run: ls -la build/
 
+      - name: Build the AnyKernel3 flashable zip
+        working-directory: workspace
+        run: |
+          chmod +x package.sh
+          ./package.sh
+        env:
+          DEVICE: ${{ env.DEVICE }}
+
       - name: Package artifacts
         working-directory: workspace
         run: |
@@ -78,8 +88,8 @@ jobs:
           cp build/Image "release/Image-${NAME}"
           cp build/kernel-config.txt "release/${NAME}.config"
           [ -f build/dtb ] && cp build/dtb "release/dtb-${NAME}" || true
-          cd release
-          zip -9 "${NAME}.zip" *
+          # The AnyKernel3 zip is the thing users actually flash.
+          cp build/Droidspaces-Kernel-"${DEVICE}"-*.zip "release/AnyKernel3-${NAME}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -103,10 +113,12 @@ jobs:
             - Patches: kABI SYSVIPC + POSIX_MQUEUE (see `patches/`)
             - Config fragment: `configs/droidspaces.config`
 
-            Flash by repacking the stock boot.img from your DerpFest build:
-            `magiskboot unpack boot.img`, replace `kernel` with the `Image`
-            file in this release, then `magiskboot repack boot.img` and flash
-            `new-boot.img` via fastboot.
+            Flash `AnyKernel3-*.zip` from a custom recovery, or from
+            Magisk/KernelSU/APatch → Modules → Install from storage. It patches
+            the active slot's `boot` partition and keeps an existing root patch.
+
+            `Image-*` is the raw kernel for anyone who prefers to repack
+            `boot.img` by hand with `magiskboot`.
           files: workspace/release/*
           draft: false
           prerelease: false
