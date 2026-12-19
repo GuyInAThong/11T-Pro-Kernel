@@ -29,6 +29,12 @@ env:
   KERNEL_BRANCH: ${{ github.event.inputs.kernel_branch || '14' }}
   DEVICE: vili
 
+# The default GITHUB_TOKEN is read-only on this repo, so the release step got
+# "Resource not accessible by integration" (403). Creating a release needs write
+# access to contents.
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build kernel
